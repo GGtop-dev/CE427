@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ถังทัน — หลายกรณีเส้นทาง</title>
+  <!--
+    แสดงหลายกรณีของเส้นทางการเก็บ โดยฝัง "แอปจริง" (index.html) ไว้ใน iframe ช่องละ 1 กรณี
+    แต่ละช่อง: ตั้งถังที่เต็มตามกรณี → เรียก startRoute() ของแอป (OSRM + NN + 2-opt ตามปกติ)
+    → ซ่อน header/แผงด้านข้างเหลือแต่แผนที่ → หัวช่องแสดงระยะทาง/จำนวนจุดที่แอปคำนวณได้
+    ต้องเปิดผ่าน http (เช่น python -m http.server) เพราะต้องเข้าถึง iframe ที่ origin เดียวกัน
+    หมายเหตุ: ทุก iframe ใช้ localStorage ร่วมกัน → หลังเปิดหน้านี้ ข้อมูลถังในแอปหลักอาจเปลี่ยน กด "คืนค่าเริ่มต้น" ได้
+  -->
+  <style>
+    :root { color-scheme: light; --surface: #ffffff; --text: #191919; --muted: #666666; --line: #e6e6e6; --red: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      background: var(--surface); color: var(--text);
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      padding: 14px 18px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, 1fr); gap: 12px; }
+    .cell { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 6px 12px; background: #f4f5f7; }
+    .name { font-weight: 700; font-size: 17px; }
+    .name small { font-weight: 500; color: var(--muted); font-size: 13px; margin-left: 6px; }
+    .stat { font-size: 15px; color: var(--muted); white-space: nowrap; }
+    .stat strong { color: var(--text); font-size: 19px; }
+    iframe { flex: 1; width: 100%; border: 0; display: block; }
+    #status { font-size: 13px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="grid" id="grid"></div>
+  <div id="status">⏳ กำลังคำนวณเส้นทางทีละกรณีบนแอปจริง…</div>
+  <script>
+  (async function () {
+    const CASES = [
+      { name: 'ถังเดียว ไกลสุด', ids: ['B-11'] },
+      { name: '3 ถัง กระจุกใกล้ depot', ids: ['B-01', 'B-02', 'B-04'] },
+      { name: '3 ถัง กระจายไกล', ids: ['B-01', 'B-08', 'B-11'] },
+      { name: '5 ถัง ฝั่งตะวันตก', ids: ['B-07', 'B-08', 'B-09', 'B-10', 'B-11'] },
+      { name: '6 ถัง สลับกัน', ids: ['B-02', 'B-03', 'B-05', 'B-07', 'B-09', 'B-11'] },
+      { name: 'เต็มทุกถัง (= แบบเดิมวิ่งครบ)', ids: 'ALL' },
+    ];
+    const grid = document.getElementById('grid');
+    const status = document.getElementById('status');
+
+    const cells = CASES.map((c) => {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      cell.innerHTML = `<div class="head"><span class="name"></span><span class="stat">…</span></div>`;
+      cell.querySelector('.name').textContent = c.name;
+      grid.appendChild(cell);
+      return cell;
+    });
+
+    // รันทีละกรณี (OSRM public server จำกัด rate + iframe ใช้ localStorage ร่วมกัน)
+    for (let i = 0; i < CASES.length; i++) {
+      const c = CASES[i];
+      const cell = cells[i];
+      const frame = document.createElement('iframe');
+      frame.src = `index.html?case=${i}`;
+      cell.appendChild(frame);
+      await new Promise((ok) => frame.addEventListener('load', ok, { once: true }));
+
+      const w = frame.contentWindow;
+      const A = w.SmartBinApp;
+      if (A.getActiveRoute()) A.cancelRoute();
+      A.resetMockBins();
+      const ids = c.ids === 'ALL' ? A.getBins().map((b) => b.id) : c.ids;
+      // ถังที่เลือก = เต็ม 95%, ถังอื่นใช้ค่าตั้งต้น (ถ้าค่าตั้งต้นเต็มอยู่ ลดเหลือ 45% ให้ไม่ถูกเลือก)
+      A.getBins().forEach((b) => A.setBinFill(b.id, ids.includes(b.id) ? 95 : (b.fillLevel >= A.FULL_THRESHOLD ? 45 : b.fillLevel)));
+
+      // เหลือแต่แผนที่
+      const d = w.document;
+      d.querySelector('header').style.display = 'none';
+      d.querySelector('aside').style.display = 'none';
+      d.querySelector('.layout').style.gridTemplateColumns = '1fr';
+      d.querySelectorAll('.leaflet-control-zoom, .leaflet-control-layers').forEach((e) => { e.style.display = 'none'; });
+      const map = A.getMap();
+      map.invalidateSize();
+
+      await A.startRoute();
+
+      map.invalidateSize();
+      const depot = A.getDepot();
+      map.fitBounds([[depot.lat, depot.lng], ...A.getBins().map((b) => [b.lat, b.lng])], { padding: [14, 14] });
+
+      const r = A.getActiveRoute();
+      const how = r.distanceSource !== 'osrm' ? 'เส้นตรง×1.3' : r.returnMode === 'retrace' ? 'ไป-กลับเส้นเดียว' : 'วนรอบสั้นสุด';
+      cell.querySelector('.name').innerHTML = `${i + 1}. ${c.name}<small>${how}</small>`;
+      cell.querySelector('.stat').innerHTML = `${r.stops.length} จุด · <strong>${r.plannedDistanceKm.toFixed(2)} กม.</strong>`;
+    }
+    status.remove();
+  })();
+  </script>
+</body>
+</html>

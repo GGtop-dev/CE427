@@ -1,0 +1,9 @@
+{
+  "name": "ce427-bu-smart-waste",
+  "private": true,
+  "description": "BU Smart Waste — web map simulator + Route.md collection routing, merged with BinPulse",
+  "scripts": {
+    "test": "node web/tests/route.test.js",
+    "test:binpulse": "npm --prefix binpulse test"
+  }
+}
